@@ -8,7 +8,10 @@ if src_dir not in sys.path:
 
 from ce3x_mcp.services.cte_climate import obtener_zona_climatica, estimar_transmitancias_por_ano
 from ce3x_mcp.core.models import ProyectoCertificacion, DatosAdministrativos, DatosGenerales, ResultadoCalificacion
-from ce3x_mcp.services.xml_builder import generar_xml_oficial_30
+from ce3x_mcp.services.xml_builder import (
+    OFFICIAL_XML_TEMPLATE_PATH,
+    generar_xml_oficial_30,
+)
 from ce3x_mcp.services.cex_codec import guardar_fichero_cex_basico, leer_fichero_cex
 from ce3x_mcp.services.equipment_parser import analizar_datos_equipo_climatizacion
 from ce3x_mcp.services.improvement_engine import calcular_paquetes_medidas_mejora
@@ -32,6 +35,70 @@ from ce3x_mcp.services.libraries import inferir_solucion_envolvente_por_ano, CAT
 from ce3x_mcp.services.nextgen_report import generar_informe_justificativo_nextgen
 from ce3x_mcp.services.plan_parser import analizar_plano_distribucion_pdf
 import tempfile
+from unittest.mock import patch
+
+
+def _write_mock_xml_template(directory: str) -> str:
+    """Create a minimal DatosEnergeticosDelEdificio v3.0 XML template for CI runners without CE3X installed."""
+    template_path = os.path.join(directory, "mock_Ejemplo30_Informe.xml")
+    xml_skeleton = """<?xml version="1.0" encoding="utf-8"?>
+<DatosEnergeticosDelEdificio version="3.0">
+  <DatosEdificio>
+    <Descripcion/>
+    <Direccion/>
+    <Municipio/>
+    <Provincia/>
+    <ComunidadAutonoma/>
+    <CodigoPostal/>
+    <ZonaClimatica/>
+    <FechaConstruccion/>
+    <Alcance/>
+    <NumUnidadesUso/>
+    <SuperficieUtil/>
+    <NormativaEdificacion/>
+    <ReferenciasCatastrales/>
+  </DatosEdificio>
+  <DatosCertificador>
+    <NombreApellidos/>
+    <Titulacion/>
+    <Municipio/>
+    <Provincia/>
+    <ComunidadAutonoma/>
+    <Nif/>
+    <Domicilio/>
+    <CodigoPostal/>
+    <Email/>
+    <Telefono/>
+  </DatosCertificador>
+  <DatosCertificado>
+    <FechaCalificacion/>
+    <FechaGeneracion/>
+  </DatosCertificado>
+  <Modelo>
+    <Sistemas/>
+  </Modelo>
+  <Calificacion>
+    <EnergiaPrimariaNoRenovable>
+      <Tot/>
+    </EnergiaPrimariaNoRenovable>
+    <Emisiones>
+      <Tot/>
+    </Emisiones>
+  </Calificacion>
+  <Indicadores>
+    <Demanda>
+      <Cal/>
+      <Ref/>
+      <Acs/>
+    </Demanda>
+  </Indicadores>
+  <MedidasMejora/>
+</DatosEnergeticosDelEdificio>
+"""
+    with open(template_path, "w", encoding="utf-8") as fp:
+        fp.write(xml_skeleton)
+    return template_path
+
 
 def test_cte_climate():
     assert obtener_zona_climatica("A Coruña", "A Coruña") == "C1"
@@ -67,8 +134,15 @@ def test_xml_generation():
         letra_acs="E"
     )
     proy = ProyectoCertificacion(administrativos=adm, generales=gen)
-    xml_str = generar_xml_oficial_30(proy, res)
+    if os.path.exists(OFFICIAL_XML_TEMPLATE_PATH):
+        xml_str = generar_xml_oficial_30(proy, res)
+    else:
+        with tempfile.TemporaryDirectory() as tpl_dir:
+            mock_tpl = _write_mock_xml_template(tpl_dir)
+            xml_str = generar_xml_oficial_30(proy, res, template_path=mock_tpl)
     assert "<DatosEnergeticosDelEdificio" in xml_str
+    assert "Coruña, A" in xml_str
+    assert "85.00" in xml_str
     print("[PASS] test_xml_generation")
 
 def test_equipment_parser():
@@ -160,7 +234,16 @@ def test_smart_folder_auditor():
         assert res["directorio_entrega_certificado"] == os.path.join(tmp_dir, "CERTIFICADO")
 
         # 4. Test generacion automatica en subcarpeta CERTIFICADO/
-        cert_res = certificar_inmueble_desde_carpeta(tmp_dir)
+        if os.path.exists(OFFICIAL_XML_TEMPLATE_PATH):
+            cert_res = certificar_inmueble_desde_carpeta(tmp_dir)
+        else:
+            with tempfile.TemporaryDirectory() as tpl_dir:
+                mock_tpl = _write_mock_xml_template(tpl_dir)
+                with patch(
+                    "ce3x_mcp.services.xml_builder.OFFICIAL_XML_TEMPLATE_PATH",
+                    mock_tpl,
+                ):
+                    cert_res = certificar_inmueble_desde_carpeta(tmp_dir)
         assert cert_res["estado"] == "completado_exitoso"
         cert_dir = os.path.join(tmp_dir, "CERTIFICADO")
         assert os.path.exists(cert_dir)
